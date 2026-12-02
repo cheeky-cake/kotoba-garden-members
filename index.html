@@ -156,10 +156,11 @@ textarea { min-height: 84px; resize: vertical;}
 .form-msg { font-size:.88rem; margin-top: 10px; min-height: 1.4em;}
 .form-msg.ok { color: var(--pine); font-weight: 700;}
 .form-msg.err { color: var(--persimmon); font-weight: 700;}
-.preview-tag {
-display: inline-block; font-size:.75rem; font-weight: 700; letter-spacing:.08em;
-background: var(--persimmon-soft); color: var(--persimmon);
-border-radius: 999px; padding: 2px 10px; margin-left: 8px; vertical-align: middle;
+.auth-switch { font-size:.86rem; color: var(--ink-soft); margin: 12px 0 0;}
+.linklike {
+background: none; border: 0; padding: 0; min-height: 0;
+color: var(--pine); font: inherit; font-weight: 700; cursor: pointer;
+text-decoration: underline; text-underline-offset: 2px;
 }
 
 /* member area */
@@ -342,16 +343,18 @@ margin-top: 56px; border-top: 1px solid var(--line); padding: 26px 0 40px; color
 <p class="sec-lede">会員の方は左からログインしてください。初めての方は右のフォームから申請できます。</p>
 <div class="gate">
 <div class="panel">
-<h3>会員ログイン<span class="preview-tag">プレビュー</span></h3>
-<p class="note">このページは公開前のプレビューです。メールアドレスとパスワードを入力すると、会員エリアの見た目を確認できます（入力内容はどこにも送信・保存されません）。</p>
+<h3 id="authTitle">会員ログイン</h3>
+<p class="note">メールアドレスとパスワードでログインしてください。初めての方は「新規登録」からアカウントを作成できます。登録後、確認メールが届きますので、メール内のリンクから認証を完了してください。</p>
 <form id="loginForm" novalidate>
 <label class="f" for="loginEmail">メールアドレス</label>
 <input type="email" id="loginEmail" name="email" autocomplete="email" placeholder="you@example.com" required />
 <label class="f" for="loginPw">パスワード</label>
 <input type="password" id="loginPw" name="password" autocomplete="current-password" placeholder="パスワード" required />
-<p style="margin:16px 0 0"><button class="btn" type="submit" style="width:100%">ログインして会員エリアを開く</button></p>
+<p style="margin:16px 0 0"><button class="btn" type="submit" id="authSubmit" style="width:100%">ログインして会員エリアを開く</button></p>
 <p class="form-msg" id="loginMsg" role="status"></p>
 </form>
+<p class="auth-switch" id="authSwitchLogin">初めての方は <button type="button" class="linklike" id="toSignup">新規登録</button> ／ <button type="button" class="linklike" id="forgotPw">パスワードをお忘れの方</button></p>
+<p class="auth-switch" id="authSwitchSignup" hidden>すでにアカウントをお持ちの方は <button type="button" class="linklike" id="toLogin">ログイン</button></p>
 </div>
 <div class="panel">
 <h3>新規会員 申請フォーム</h3>
@@ -510,6 +513,7 @@ margin-top: 56px; border-top: 1px solid var(--line); padding: 26px 0 40px; color
 </div>
 </footer>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script>
 (function () {
 "use strict";
@@ -617,15 +621,88 @@ var PHRASES = [
 ["拝見いたします", "haiken itashimasu", "I will take a look. (humble, for documents received)"]
 ];
 
-/* ---------- ログイン（プレビュー） ---------- */
+/* ---------- ログイン（Supabase Auth） ---------- */
+var SUPABASE_URL = "https://ywahkvktketgglcrbrtg.supabase.co";
+var SUPABASE_PUBLISHABLE_KEY = "sb_publishable_hxWmYQOWDVwfcmwpHNm_2Q_HAPb93Yv";
+var SITE_URL = "https://cheeky-cake.github.io/kotoba-garden-members/";
+var authClient = null;
+var authMode = "login";
 var loginForm = document.getElementById("loginForm");
 var loginMsg = document.getElementById("loginMsg");
 var memberZone = document.getElementById("memberZone");
 var lockedNote = document.getElementById("lockedNote");
 var welcomeName = document.getElementById("welcomeName");
+var authSubmit = document.getElementById("authSubmit");
+var authTitle = document.getElementById("authTitle");
+var authSwitchLogin = document.getElementById("authSwitchLogin");
+var authSwitchSignup = document.getElementById("authSwitchSignup");
+
+if (window.supabase && window.supabase.createClient) {
+authClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+} else {
+loginMsg.textContent = "認証サービスに接続できませんでした。ページを再読み込みしてお試しください。";
+loginMsg.className = "form-msg err";
+}
+
+function netError() {
+loginMsg.textContent = "通信エラーが発生しました。接続を確認して、もう一度お試しください。";
+loginMsg.className = "form-msg err";
+}
+function authErrorText(err) {
+var m = (err && err.message) || "";
+if (/invalid login credentials/i.test(m)) return "メールアドレスまたはパスワードが正しくありません。";
+if (/email not confirmed/i.test(m)) return "メールアドレスの確認がまだ完了していません。確認メールのリンクを開いてください。";
+if (/user already registered/i.test(m)) return "このメールアドレスはすでに登録されています。ログインしてください。";
+if (/password should be at least 6 characters/i.test(m)) return "パスワードは6文字以上で入力してください。";
+if (/invalid email/i.test(m)) return "メールアドレスを正しく入力してください。";
+if (/too many requests|rate limit/i.test(m)) return "しばらくしてからもう一度お試しください。";
+return "エラーが発生しました。しばらくしてからもう一度お試しください。";
+}
+function setAuthMode(mode) {
+authMode = mode;
+var signup = mode === "signup";
+authTitle.textContent = signup ? "新規登録" : "会員ログイン";
+authSubmit.textContent = signup ? "新規登録する" : "ログインして会員エリアを開く";
+authSwitchLogin.hidden = signup;
+authSwitchSignup.hidden = !signup;
+loginMsg.textContent = "";
+loginMsg.className = "form-msg";
+}
+function openMemberArea(email) {
+welcomeName.textContent = email ? email.split("@")[0] : "会員";
+lockedNote.style.display = "none";
+memberZone.classList.add("open");
+}
+function closeMemberArea() {
+memberZone.classList.remove("open");
+lockedNote.style.display = "";
+}
+document.getElementById("toSignup").addEventListener("click", function () { setAuthMode("signup"); });
+document.getElementById("toLogin").addEventListener("click", function () { setAuthMode("login"); });
+document.getElementById("forgotPw").addEventListener("click", function () {
+if (!authClient) return;
+var email = document.getElementById("loginEmail").value.trim();
+if (!email || email.indexOf("@") < 1) {
+loginMsg.textContent = "パスワード再設定用のメールを送るため、まずメールアドレスを入力してください。";
+loginMsg.className = "form-msg err";
+return;
+}
+loginMsg.textContent = "送信中です…";
+loginMsg.className = "form-msg";
+authClient.auth.resetPasswordForEmail(email, { redirectTo: SITE_URL }).then(function (res) {
+if (res.error) {
+loginMsg.textContent = authErrorText(res.error);
+loginMsg.className = "form-msg err";
+return;
+}
+loginMsg.textContent = "パスワード再設定用のメールを送信しました。メール内のリンクから新しいパスワードを設定してください。";
+loginMsg.className = "form-msg ok";
+}).catch(netError);
+});
 
 loginForm.addEventListener("submit", function (ev) {
 ev.preventDefault();
+if (!authClient) return;
 var email = document.getElementById("loginEmail").value.trim();
 var pw = document.getElementById("loginPw").value;
 if (!email || email.indexOf("@") < 1) {
@@ -638,23 +715,60 @@ loginMsg.textContent = "パスワードを入力してください。";
 loginMsg.className = "form-msg err";
 return;
 }
-var name = email.split("@")[0];
-welcomeName.textContent = name;
+loginMsg.textContent = authMode === "signup" ? "登録中です…" : "ログイン中です…";
+loginMsg.className = "form-msg";
+if (authMode === "signup") {
+authClient.auth.signUp({ email: email, password: pw }).then(function (res) {
+if (res.error) {
+loginMsg.textContent = authErrorText(res.error);
+loginMsg.className = "form-msg err";
+return;
+}
+if (res.data && res.data.session) {
+loginMsg.textContent = "登録が完了しました。会員エリアが開いています。";
+loginMsg.className = "form-msg ok";
+openMemberArea(email);
+document.getElementById("member").scrollIntoView({ behavior: "smooth" });
+} else {
+loginMsg.textContent = "確認メールを送信しました。メール内のリンクから認証を完了してください。";
+loginMsg.className = "form-msg ok";
+}
+}).catch(netError);
+return;
+}
+authClient.auth.signInWithPassword({ email: email, password: pw }).then(function (res) {
+if (res.error) {
+loginMsg.textContent = authErrorText(res.error);
+loginMsg.className = "form-msg err";
+return;
+}
 loginMsg.textContent = "ログインしました。会員エリアが開いています。";
 loginMsg.className = "form-msg ok";
-lockedNote.style.display = "none";
-memberZone.classList.add("open");
-document.getElementById("member").scrollIntoView({ behavior: "smooth"});
+openMemberArea(email);
+document.getElementById("member").scrollIntoView({ behavior: "smooth" });
+}).catch(netError);
 });
 
 document.getElementById("logoutBtn").addEventListener("click", function () {
-memberZone.classList.remove("open");
-lockedNote.style.display = "";
+if (authClient) { authClient.auth.signOut(); }
+closeMemberArea();
 loginMsg.textContent = "ログアウトしました。";
 loginMsg.className = "form-msg";
 loginForm.reset();
-document.getElementById("login").scrollIntoView({ behavior: "smooth"});
+document.getElementById("login").scrollIntoView({ behavior: "smooth" });
 });
+
+if (authClient) {
+authClient.auth.getSession().then(function (res) {
+var session = res.data && res.data.session;
+if (session && session.user) { openMemberArea(session.user.email); }
+}).catch(function () {});
+
+authClient.auth.onAuthStateChange(function (event, session) {
+if (event === "SIGNED_IN" && session && session.user) { openMemberArea(session.user.email); }
+if (event === "SIGNED_OUT") { closeMemberArea(); }
+});
+}
 
 /* ---------- 申請フォーム → 申請文コピー ---------- */
 var applyForm = document.getElementById("applyForm");
